@@ -8,6 +8,6 @@ Static companion site for the Etsy shop. No build step is required to host the H
 python3 scripts/build_site.py
 ```
 
-The script reads `data/listings.csv` and `data/sku-listing-urls.csv`, then writes `catalogue.html`, category pages, the homepage featured cards, and `sitemap.xml`.
+The script reads `data/listings.csv` and the title-keyed map in `data/sku-listing-urls.csv`, then writes `catalogue.html`, category pages, the homepage featured cards, and `sitemap.xml`.
 
-Listing URLs come only from the SKU map. If a SKU has no mapped URL, the card links to the Etsy shop search for that SKU.
+Listing URLs are matched by exact full title or catalogue ID. SKU alone is not used, because some SKUs are blank or shared. If a later listing is missing from the map, the card falls back to an Etsy shop search.

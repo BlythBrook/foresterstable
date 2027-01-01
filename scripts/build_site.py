@@ -207,18 +207,30 @@ def load_listings() -> list[dict]:
     if len(rows) != LISTING_COUNT:
         raise SystemExit(f"Expected {LISTING_COUNT} listings, found {len(rows)}")
 
-    urls = {}
+    urls_by_title = {}
+    urls_by_id = {}
     with (DATA / "sku-listing-urls.csv").open(newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            urls[row["SKU"].strip()] = row["listing_url"].strip()
+        for map_row in csv.DictReader(fh):
+            title_key = (map_row.get("title") or "").strip()
+            listing_url = (map_row.get("listing_url") or "").strip()
+            catalogue_id = (map_row.get("catalogue_id") or "").strip()
+            if not listing_url.startswith("https://www.etsy.com/listing/"):
+                raise SystemExit(f"Mapped URL is not a direct listing: {listing_url}")
+            if title_key:
+                if title_key in urls_by_title and urls_by_title[title_key] != listing_url:
+                    raise SystemExit(f"Duplicate title in URL map: {title_key}")
+                urls_by_title[title_key] = listing_url
+            if catalogue_id:
+                urls_by_id[catalogue_id] = listing_url
 
-    sku_counts = Counter(usable_sku(r["SKU"]) for r in rows if usable_sku(r["SKU"]))
     listings = []
     for index, row in enumerate(rows, start=1):
         raw_sku = (row.get("SKU") or "").strip()
         sku = extract_sku(row)
         title = short_title(row["TITLE"])
         search_title = clean_text(row["TITLE"]).split("|")[0].strip()
+        catalogue_id = f"L{index:03d}"
+        full_title = (row.get("TITLE") or "").strip()
         price = row["PRICE"].strip()
         try:
             price_fmt = f"CA${float(price):.2f}".replace(".00", "")
@@ -232,18 +244,10 @@ def load_listings() -> list[dict]:
         except ValueError:
             price_fmt = f"CA${price}"
 
-        url = ""
-        link_kind = "shop"
-        column_sku = usable_sku(raw_sku)
-        if column_sku and sku_counts[column_sku] == 1 and column_sku in urls:
-            url = urls[column_sku]
+        # Match by exact full title, then catalogue ID. SKU alone is not unique.
+        url = urls_by_title.get(full_title) or urls_by_id.get(catalogue_id) or ""
+        if url:
             link_kind = "listing"
-        elif sku and sku_counts.get(sku, 0) <= 1 and sku in urls and column_sku == sku:
-            url = urls[sku]
-            link_kind = "listing"
-        elif column_sku and sku_counts[column_sku] > 1:
-            url = shop_search(search_title)
-            link_kind = "search-title"
         elif sku:
             url = shop_search(sku)
             link_kind = "search-sku"
@@ -254,7 +258,7 @@ def load_listings() -> list[dict]:
         category = classify(row["TITLE"], row.get("TAGS", ""), sku or raw_sku)
         listings.append(
             {
-                "id": f"L{index:03d}",
+                "id": catalogue_id,
                 "sku": sku,
                 "raw_sku": raw_sku,
                 "title": title,
@@ -317,7 +321,7 @@ def write_catalogue(listings: list[dict]) -> None:
     cards = "\n".join(card_html(item) for item in listings)
     body = f"""<h1>Plan catalogue</h1>
 <p class="sub">{LISTING_COUNT} current Etsy listings, all digital downloads</p>
-<p>Search or filter the live shop catalogue. Each card opens the matching Etsy listing when we have the exact URL, or a shop search for that SKU or title.</p>
+<p>Search or filter the live shop catalogue. Each card opens that listing on Etsy.</p>
 <div class="cat-nav">{''.join(cat_links)}</div>
 <div class="filterbar">
 <input id="q" type="search" placeholder="Search title, SKU, or tag" aria-label="Search catalogue">
@@ -546,7 +550,7 @@ def update_existing_pages(listings: list[dict]) -> None:
             guide = find_listing(listings, "first year")
             href = guide["url"] if guide else shop_search("FT-G01")
             text = re.sub(
-                r'<a class="cta" href="[^"]+">Get the full guide with all 12 plans \(\$9\.99\)</a>',
+                r'<a class="cta" href="[^"]+">Get the full guide with all 12 plans \((?:\$|CA\$)9\.99\)</a>',
                 f'<a class="cta" href="{href}">Get the full guide with all 12 plans (CA$9.99)</a>',
                 text,
             )
@@ -557,6 +561,9 @@ def rewrite_privacy(text: str) -> str:
     # Keep the existing policy substance and company contact. Add the shared chrome.
     inner = re.search(r"<body>(.*)</body>", text, flags=re.S)
     body = inner.group(1).strip() if inner else text
+    policy = re.search(r"(<h1>.*?Privacy Policy</h1>.*?)(?:</main>|<footer>|$)", body, flags=re.S)
+    if policy:
+        body = policy.group(1).strip()
     body = body.replace("The Foresters Table", "The Forester&rsquo;s Table")
     return page_shell(
         "Privacy Policy | The Forester's Table",
@@ -628,7 +635,14 @@ def update_tool_page(path: Path, text: str, listings: list[dict]) -> str:
             text = re.sub(r"(<p class=\"sub\">FT-[0-9]+ ).*?(</p>)", rf"\1{html.escape(label)}\2", text, count=1)
             text = text.replace(f"Tools for {slug.upper().replace('FT-', 'FT-')}", f"Tools for {slug.upper()}")
         cta = f'<a class="cta cta-gold" href="{html.escape(href)}" rel="noopener" target="_blank">View this plan on Etsy</a>'
-        if "View this plan on Etsy" not in text:
+        if "View this plan on Etsy" in text:
+            text = re.sub(
+                r'<a class="cta cta-gold" href="[^"]+" rel="noopener" target="_blank">View this plan on Etsy</a>',
+                cta,
+                text,
+                count=1,
+            )
+        else:
             text = text.replace('<a class="cta" href="/tools">All Workshop Hardware Checklists</a>', cta + ' <a class="cta" href="/tools">All Workshop Hardware Checklists</a>')
     if slug == "ft-903":
         text = text.replace(
@@ -684,9 +698,9 @@ Static companion site for the Etsy shop. No build step is required to host the H
 python3 scripts/build_site.py
 ```
 
-The script reads `data/listings.csv` and `data/sku-listing-urls.csv`, then writes `catalogue.html`, category pages, the homepage featured cards, and `sitemap.xml`.
+The script reads `data/listings.csv` and the title-keyed map in `data/sku-listing-urls.csv`, then writes `catalogue.html`, category pages, the homepage featured cards, and `sitemap.xml`.
 
-Listing URLs come only from the SKU map. If a SKU has no mapped URL, the card links to the Etsy shop search for that SKU.
+Listing URLs are matched by exact full title or catalogue ID. SKU alone is not used, because some SKUs are blank or shared. If a later listing is missing from the map, the card falls back to an Etsy shop search.
 """,
         encoding="utf-8",
     )
